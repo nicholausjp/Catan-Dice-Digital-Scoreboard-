@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Island Dice Scoresheet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#eef3ec;--ink:#17302c;--card:#fff;--sea:#3796c4;--go:#8a3b12;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10211f;--ink:#e8f0e6;--card:#1b322f;--sea:#1d5a78;--go:#f0a36b;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10211f;--ink:#e8f0e6;--card:#1b322f;--sea:#1d5a78;--go:#f0a36b;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 "Alegreya Sans",system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:12px}
+h1{font-size:1.5rem;margin:0 0 8px}h2{font-size:1.1rem;margin:16px 0 6px}
+input,button{font:inherit;color:inherit;background:var(--card);border:1px solid #7a918a;border-radius:6px;padding:8px 10px;min-width:0}
+button{font-weight:700;cursor:pointer}
+.row{display:flex;gap:8px;margin-bottom:8px}.row input{flex:1;width:0}
+#map{width:100%;background:var(--sea);border-radius:10px;touch-action:manipulation}
+#track{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+#track div{background:var(--card);border-radius:4px;text-align:center;min-height:44px;font-size:1.3rem;font-weight:800}
+#track small{display:block;font-size:.7rem;font-weight:400}
+td{padding:3px 10px 3px 0}
+.it{cursor:pointer}.it text{font:800 34px "Alegreya Sans",sans-serif;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+html,body{height:100%;overflow:hidden}
+:root{height:100%}
+main{box-sizing:border-box;height:100%;display:flex;flex-direction:column;padding:6px 10px;gap:6px}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1{font-size:1.25rem;margin:0}p{margin:0}#status{font-size:.85rem}
+#map{flex:1;min-height:0}
+.row{margin:0}#end,#undo{flex:1}
+#track{grid-template-columns:repeat(8,1fr)}#track div{min-height:36px;font-size:1.05rem}
+dialog{width:min(92vw,400px);box-sizing:border-box;max-height:90%;overflow:auto;border:0;border-radius:12px;background:var(--bg);color:var(--ink)}
+dialog .row{margin-bottom:8px}
+</style>
+<main>
+<header><h1>Island dice</h1><button id="menu">Room and costs</button></header>
+<p id="status" role="status">Join a room before you start building.</p>
+<svg id="map" viewBox="545 530 1170 1200" role="group" aria-label="Island map"></svg>
+<p id="now"></p>
+<div id="track"></div>
+<div class="row"><button id="end">End turn</button><button id="undo">Undo last turn</button></div>
+</main>
+<dialog id="panel">
+<div class="row"><input id="name" placeholder="Your name" maxlength="20" aria-label="Your name"><input id="room" placeholder="Room code" maxlength="12" aria-label="Room code"></div>
+<div class="row"><button id="join">Join</button><button id="close">Close</button></div>
+<h2>Build costs</h2>
+<table><tr><td>Road<td>brick, lumber<tr><td>Knight<td>ore, wool, grain<tr><td>Settlement<td>brick, lumber, wool, grain<tr><td>City<td>3 ore, 2 grain</table>
+<h2>Room standings</h2><table id="board"></table>
+</dialog>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import {getFirestore,doc,setDoc,collection,onSnapshot} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+const app=initializeApp({
+  apiKey:"AIzaSyBZT_jCYRK4lCPpwU-hlKlbRgcYUBB74KQ",
+  authDomain:"catan-dice-c236d.firebaseapp.com",
+  projectId:"catan-dice-c236d",
+  storageBucket:"catan-dice-c236d.firebasestorage.app",
+  messagingSenderId:"328916279068",
+  appId:"1:328916279068:web:33064dc10ac43afed1e4d9"
+});
+const $=i=>document.getElementById(i);
+const items={};
+// roads: from-node, to-node, x, y, angle
+[['A','s3',0,0,0],['s3','B',930,1030,-62],['B','c7',780,1105,0],['B','s4',925,1190,62],['s4','D',925,1420,-62],['D','c12',773,1492,0],['D','s5',925,1575,62],['s5','E',1110,1687,0],['E','s7',1260,1607,-62],['s7','F',1260,1387,62],['s7','H',1450,1500,0],['H','c20',1590,1425,-62],['F','s9',1255,1220,-62],['s9','I',1262,997,62],['I','s11',1268,832,-62],['c20','J',1590,1205,62],['J','c30',1592,1033,-62]].slice(1).forEach(([a,b,x,y,r],i)=>items['r'+i]={t:'r',a,b,x,y,r,p:1});
+const pos={s3:[990,915],s4:[985,1300],s5:[990,1675],s7:[1325,1500],s9:[1318,1110],s11:[1330,720],c7:[655,1095],c12:[645,1480],c20:[1645,1310],c30:[1645,915]};
+for(const k in pos)items[k]={t:k[0],x:pos[k][0],y:pos[k][1],p:+k.slice(1)};
+const hex=[[785,915,'#8d8799','Ore'],[780,1300,'#e0ab2b','Grain'],[1105,1495,'#79b544','Wool'],[1440,1315,'#2f6b3f','Lumber'],[1440,915,'#c0622c','Brick'],[1115,720,'#cdac6c','Any']];
+hex.forEach((h,i)=>items['k'+(i+1)]={t:'k',x:h[0],y:h[1],p:i+1,res:h[3]});
+
+const blank=()=>({name:'',built:{},used:{},turns:0});
+let me=blank(),db,uid,room='',loaded=false,others=[],unsub;
+const order={s:['s3','s4','s5','s7','s9','s11'],c:['c7','c12','c20','c30'],k:['k1','k2','k3','k4','k5','k6']};
+function can(id,built){
+  const it=items[id];
+  if(order[it.t]){const n=order[it.t].indexOf(id);if(n&&!built[order[it.t][n-1]])return false;}
+  if(it.t==='k')return true;
+  const net=new Set(['A','s3']);
+  for(const k in built)if(k!==id&&items[k]&&items[k].t==='r'){net.add(items[k].a);net.add(items[k].b);}
+  return it.t==='r'?net.has(it.a)||net.has(it.b):net.has(id);
+}
+const turnScore=(s,n)=>{const b=Object.keys(s.built).filter(k=>s.built[k]===n&&items[k]);return b.length?b.reduce((a,k)=>a+items[k].p,0):-2};
+const total=s=>{let t=0;for(let n=1;n<=Math.min(s.turns,15);n++)t+=turnScore(s,n);return t};
+
+function tap(id){
+  const cur=me.turns+1,when=me.built[id];
+  if(when===undefined){
+    if(me.turns>=15||!can(id,me.built))return;
+    me.built[id]=cur;
+  }else if(when===cur){
+    delete me.built[id];
+    // drop anything this turn that depended on it
+    const keep={};for(const k in me.built)if(me.built[k]<cur)keep[k]=me.built[k];
+    let todo=Object.keys(me.built).filter(k=>!(k in keep)),more=true;
+    while(more){more=false;todo=todo.filter(k=>{if(!can(k,keep))return true;keep[k]=cur;more=true;return false});}
+    me.built=keep;
+  }else if(items[id].t==='k')me.used[id]=!me.used[id];
+  save();draw();
+}
+function save(){
+  me.name=$('name').value.trim();
+  if(!db||!room||!loaded)return;
+  setDoc(doc(db,'rooms',room,'players',uid),JSON.parse(JSON.stringify(me))).then(
+    ()=>$('status').textContent='Saved to room '+room,
+    ()=>$('status').textContent='Not saved. Check the Firestore rules.');
+}
+function el(tag,at,parent){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in at)e.setAttribute(k,at[k]);parent.appendChild(e);return e}
+function draw(){
+  const m=$('map');m.textContent='';
+  hex.forEach(([x,y,c])=>el('polygon',{points:[[-220,0],[-110,-188],[110,-188],[220,0],[110,188],[-110,188]].map(p=>(x+p[0])+','+(y+p[1])).join(' '),fill:c,stroke:'#f0d9a0','stroke-width':14},m));
+  el('path',{d:'M915 755L962 850M930 828L962 850L964 812',stroke:'#3b2a78','stroke-width':16,fill:'none'},m);
+  for(const id in items){
+    const it=items[id],w=me.built[id],now=w===me.turns+1,open=w===undefined&&me.turns<15&&can(id,me.built);
+    const g=el('g',{class:'it',tabindex:0,role:'button','aria-label':({r:'Road',k:it.res+' knight',s:'Settlement',c:'City'})[it.t]+' '+it.p+(w?' built':open?' available':' locked')},m);
+    const fill=now?'#ffd83d':w?'#17302c':'#fff',line={stroke:open?'#d6246e':'#17302c','stroke-width':open?10:4,fill};
+    if(it.t==='r'){
+      const t='rotate('+it.r+' '+it.x+' '+it.y+')';
+      el('rect',{x:it.x-70,y:it.y-36,width:140,height:72,fill:'transparent',transform:t},g);
+      el('rect',{x:it.x-60,y:it.y-18,width:120,height:36,transform:t,...line},g);
+    }else if(it.t==='k'){
+      el('circle',{cx:it.x,cy:it.y,r:68,...line},g);
+    }else{
+      const d=it.t==='s'?'M-45 45V-15L0-58L45-15V45Z':'M-70 45V-5H-5V-25L32-62L70-25V45Z';
+      el('path',{d,transform:'translate('+it.x+' '+it.y+')',...line},g);
+    }
+    if(it.t!=='r'){
+      const ink=w&&!now?'#fff':'#17302c';
+      el('text',{x:it.x+(it.t==='c'?20:0),y:it.y+(it.t==='k'?-20:8),fill:ink},g).textContent=it.p;
+      if(it.t==='k')el('text',{x:it.x,y:it.y+25,fill:ink},g).textContent=me.used[id]?'Used':it.res;
+    }
+    g.onclick=()=>tap(id);
+    g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tap(id)}};
+  }
+  $('now').textContent=me.turns>=15?'Game over. Final score: '+total(me):'Turn '+(me.turns+1)+' of 15, '+(turnScore(me,me.turns+1)<0?'nothing built yet (−2 if you end now)':'+'+turnScore(me,me.turns+1)+' this turn')+'. Total: '+total(me);
+  $('end').disabled=me.turns>=15;$('undo').disabled=!me.turns;
+  const t=$('track');t.textContent='';
+  for(let n=1;n<=16;n++){
+    const d=document.createElement('div'),s=document.createElement('small');
+    s.textContent=n>15?'Total':n;d.append(s,n>15?total(me):n<=me.turns?turnScore(me,n):'');t.append(d);
+  }
+  const b=$('board');b.textContent='';
+  const list=others.filter(p=>p.id!==uid).map(p=>p.data);if(me.name||me.turns)list.push(me);
+  list.sort((a,c)=>total(c)-total(a)).forEach(p=>{const r=b.insertRow();[p.name||'Player',total(p)+' points','turn '+p.turns+' of 15'].forEach(v=>r.insertCell().textContent=v)});
+}
+$('end').onclick=()=>{me.turns++;save();draw()};
+$('undo').onclick=()=>{ // also removes anything built in the unfinished turn
+  for(const k in me.built)if(me.built[k]>=me.turns){delete me.built[k];delete me.used[k]}
+  me.turns--;save();draw()};
+$('name').onchange=()=>{save();draw()};
+$('join').onclick=async()=>{
+  const code=$('room').value.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(!code||!$('name').value.trim()){$('status').textContent='Enter both a name and a room code.';return}
+  room=code;$('room').value=code;
+  try{localStorage.setItem('seat',JSON.stringify([$('name').value,code]))}catch(e){}
+  $('status').textContent='Connecting…';await ready;
+  if(!db){$('status').textContent='Could not connect. Check Anonymous sign-in in Firebase, then reload.';return}
+  if(unsub)unsub();
+  loaded=false;me=blank();others=[];draw();$('status').textContent='Joining '+code+'…';
+  $('panel').close();
+  unsub=onSnapshot(collection(db,'rooms',code,'players'),q=>{
+    others=q.docs.map(d=>({id:d.id,data:{...blank(),...d.data()}}));
+    const mine=others.find(p=>p.id===uid);
+    if(!loaded&&(mine||!q.metadata.fromCache)){
+      loaded=true;if(mine)me=JSON.parse(JSON.stringify(mine.data));
+      save();
+    }
+    draw();
+  },()=>$('status').textContent='Lost the room connection. Tap Join to retry.');
+};
+try{const s=JSON.parse(localStorage.getItem('seat'));if(s){$('name').value=s[0];$('room').value=s[1]}}catch(e){}
+draw();
+const ready=signInAnonymously(getAuth(app)).then(c=>{uid=c.user.uid;db=getFirestore(app)}).catch(()=>{});
+$('menu').onclick=()=>$('panel').showModal();
+$('close').onclick=()=>$('panel').close();
+$('panel').showModal();
+</script>
