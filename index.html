@@ -32,19 +32,22 @@ dialog{width:min(92vw,400px);box-sizing:border-box;max-height:90%;overflow:auto;
 dialog .row{margin-bottom:8px}
 </style>
 <main>
-<header><h1>Island dice</h1><button id="menu">Room and costs</button></header>
-<p id="status" role="status">Join a room before you start building.</p>
 <svg id="map" viewBox="545 530 1170 1200" role="group" aria-label="Island map"></svg>
 <p id="now"></p>
 <div id="track"></div>
-<div class="row"><button id="end">End turn</button><button id="undo">Undo last turn</button></div>
+<div class="row"><button id="end">End turn</button><button id="undo">Undo last turn</button><button id="menu">Quick Help</button></div>
 </main>
 <dialog id="panel">
+<p id="status" role="status"></p>
 <div class="row"><input id="name" placeholder="Your name" maxlength="20" aria-label="Your name"><input id="room" placeholder="Room code" maxlength="12" aria-label="Room code"></div>
 <div class="row"><button id="join">Join</button><button id="close">Close</button></div>
 <h2>Build costs</h2>
 <table><tr><td>Road<td>brick, lumber<tr><td>Knight<td>ore, wool, grain<tr><td>Settlement<td>brick, lumber, wool, grain<tr><td>City<td>3 ore, 2 grain</table>
 <h2>Room standings</h2><table id="board"></table>
+</dialog>
+<dialog id="final">
+<h2>Final scores</h2><table id="results"></table><p id="wait"></p>
+<div class="row"><button id="again">New game</button><button id="back">Close</button></div>
 </dialog>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
@@ -67,7 +70,7 @@ for(const k in pos)items[k]={t:k[0],x:pos[k][0],y:pos[k][1],p:+k.slice(1)};
 const hex=[[785,915,'#8d8799','Ore'],[780,1300,'#e0ab2b','Grain'],[1105,1495,'#79b544','Wool'],[1440,1315,'#2f6b3f','Lumber'],[1440,915,'#c0622c','Brick'],[1115,720,'#cdac6c','Any']];
 hex.forEach((h,i)=>items['k'+(i+1)]={t:'k',x:h[0],y:h[1],p:i+1,res:h[3]});
 
-const blank=()=>({name:'',built:{},used:{},turns:0});
+const blank=()=>({name:'',built:{},used:{},turns:0,g:0,prev:null});
 let me=blank(),db,uid,room='',loaded=false,others=[],unsub;
 const order={s:['s3','s4','s5','s7','s9','s11'],c:['c7','c12','c20','c30'],k:['k1','k2','k3','k4','k5','k6']};
 function can(id,built){
@@ -93,6 +96,7 @@ function tap(id){
     let todo=Object.keys(me.built).filter(k=>!(k in keep)),more=true;
     while(more){more=false;todo=todo.filter(k=>{if(!can(k,keep))return true;keep[k]=cur;more=true;return false});}
     me.built=keep;
+    for(const k in me.used)if(!(k in keep))delete me.used[k];
   }else if(items[id].t==='k')me.used[id]=!me.used[id];
   save();draw();
 }
@@ -101,7 +105,7 @@ function save(){
   if(!db||!room||!loaded)return;
   setDoc(doc(db,'rooms',room,'players',uid),JSON.parse(JSON.stringify(me))).then(
     ()=>$('status').textContent='Saved to room '+room,
-    ()=>$('status').textContent='Not saved. Check the Firestore rules.');
+    ()=>{$('status').textContent='Not saved. Check the Firestore rules.';if(!$('panel').open)$('panel').showModal()});
 }
 function el(tag,at,parent){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in at)e.setAttribute(k,at[k]);parent.appendChild(e);return e}
 function draw(){
@@ -124,14 +128,22 @@ function draw(){
     }
     if(it.t!=='r'){
       const ink=w&&!now?'#fff':'#17302c';
-      el('text',{x:it.x+(it.t==='c'?20:0),y:it.y+(it.t==='k'?-20:8),fill:ink},g).textContent=it.p;
-      if(it.t==='k')el('text',{x:it.x,y:it.y+25,fill:ink},g).textContent=me.used[id]?'Used':it.res;
+      el('text',{x:it.x+(it.t==='c'?20:0),y:it.y+(it.t==='k'?2:8),fill:ink},g).textContent=it.p;
+      if(it.t==='k')el('text',{x:it.x,y:it.y+36,fill:ink},g).textContent=it.res;
+      if(it.t==='k'&&w){
+        const c=el('g',{role:'checkbox',tabindex:0,'aria-checked':!!me.used[id],'aria-label':it.res+' knight used'},g);
+        el('rect',{x:it.x-45,y:it.y-72,width:90,height:56,fill:'transparent'},c);
+        el('rect',{x:it.x-19,y:it.y-58,width:38,height:38,rx:5,fill:'#fff',stroke:'#17302c','stroke-width':4},c);
+        if(me.used[id])el('path',{d:'M'+(it.x-12)+' '+(it.y-40)+'l9 11l17 -22',fill:'none',stroke:'#d6246e','stroke-width':8},c);
+        const flip=e=>{e.preventDefault();e.stopPropagation();me.used[id]=!me.used[id];save();draw()};
+        c.onclick=flip;c.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')flip(e)};
+      }
     }
     g.onclick=()=>tap(id);
     g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tap(id)}};
   }
   $('now').textContent=me.turns>=15?'Game over. Final score: '+total(me):'Turn '+(me.turns+1)+' of 15, '+(turnScore(me,me.turns+1)<0?'nothing built yet (−2 if you end now)':'+'+turnScore(me,me.turns+1)+' this turn')+'. Total: '+total(me);
-  $('end').disabled=me.turns>=15;$('undo').disabled=!me.turns;
+  $('end').textContent=me.turns>=15?'Final scores':'End turn';$('undo').disabled=!me.turns;
   const t=$('track');t.textContent='';
   for(let n=1;n<=16;n++){
     const d=document.createElement('div'),s=document.createElement('small');
@@ -140,8 +152,29 @@ function draw(){
   const b=$('board');b.textContent='';
   const list=others.filter(p=>p.id!==uid).map(p=>p.data);if(me.name||me.turns)list.push(me);
   list.sort((a,c)=>total(c)-total(a)).forEach(p=>{const r=b.insertRow();[p.name||'Player',total(p)+' points','turn '+p.turns+' of 15'].forEach(v=>r.insertCell().textContent=v)});
+  finals();
 }
-$('end').onclick=()=>{me.turns++;save();draw()};
+let shown='';
+function finals(){
+  if(me.turns<15){shown='';if($('final').open)$('final').close();return}
+  const rows=[[me.name||'You',total(me)]];let waiting=0;
+  others.filter(p=>p.id!==uid).forEach(({data:p})=>{
+    let v=null;
+    if(p.g===me.g+1)v=p.prev;
+    else if(p.g===me.g&&p.turns>=15)v=total(p);
+    else if(p.g===me.g&&p.turns>0){waiting++;v='turn '+(p.turns+1)+' of 15'}
+    if(v!==null)rows.push([p.name||'Player',v]);
+  });
+  const t=$('results');t.textContent='';
+  rows.sort((a,b)=>(typeof b[1]==='number'?b[1]:-99)-(typeof a[1]==='number'?a[1]:-99)).forEach(x=>{const r=t.insertRow();x.forEach(v=>r.insertCell().textContent=v)});
+  $('wait').textContent=waiting?'Waiting for everyone to finish.':'';
+  $('again').hidden=waiting>0;
+  const key=me.g+(waiting?'wait':'done');
+  if(key!==shown){shown=key;if(!$('final').open)$('final').showModal()}
+}
+$('end').onclick=()=>{if(me.turns>=15){$('final').showModal();return}me.turns++;save();draw()};
+$('back').onclick=()=>$('final').close();
+$('again').onclick=()=>{me={...blank(),name:me.name,g:me.g+1,prev:total(me)};save();draw()};
 $('undo').onclick=()=>{ // also removes anything built in the unfinished turn
   for(const k in me.built)if(me.built[k]>=me.turns){delete me.built[k];delete me.used[k]}
   me.turns--;save();draw()};
@@ -161,6 +194,7 @@ $('join').onclick=async()=>{
     const mine=others.find(p=>p.id===uid);
     if(!loaded&&(mine||!q.metadata.fromCache)){
       loaded=true;if(mine)me=JSON.parse(JSON.stringify(mine.data));
+      else me.g=Math.max(0,...others.map(p=>p.data.g));
       save();
     }
     draw();
